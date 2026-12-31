@@ -175,7 +175,7 @@ legend {
 
 .strip-scroll {
   overflow-x: auto;
-  width: fit-content;
+  width: 100%;
   max-width: 100%;
   border: 1px solid #efd2ce;
   border-radius: 12px;
@@ -367,6 +367,87 @@ td {
 
 .landmark-toggle input {
   width: auto;
+}
+
+.preview-banner {
+  background: #fde8c8;
+  border-color: #e0b56a;
+  font-weight: 650;
+}
+
+.verify-badge,
+.unverified-badge {
+  display: inline-block;
+  margin-top: 6px;
+  border-radius: 999px;
+  padding: 0.2rem 0.65rem;
+  font-size: 0.85rem;
+}
+
+.verify-badge {
+  background: #e5f4ec;
+  color: #1f7a4d;
+}
+
+.unverified-badge {
+  background: #fde8c8;
+  color: #8a4b08;
+}
+
+.review-shell {
+  width: min(1400px, calc(100% - 24px));
+}
+
+.review-layout {
+  display: grid;
+  gap: 16px;
+}
+
+.review-case-list {
+  max-height: 75vh;
+  overflow: auto;
+}
+
+.review-shell .review-list li {
+  align-items: start;
+}
+
+.review-shell .review-list button {
+  border-radius: 10px;
+  text-align: left;
+}
+
+.review-detail {
+  min-width: 0;
+}
+
+.explain-video {
+  width: min(100%, 640px);
+  aspect-ratio: 16 / 9;
+  border: 0;
+  border-radius: 12px;
+  background: #111;
+}
+
+.button-link {
+  display: inline-block;
+  text-decoration: none;
+  margin-top: 12px;
+}
+
+.active-toggle {
+  border-color: var(--accent);
+}
+
+.physician-note {
+  margin-top: 12px;
+}
+
+@media (min-width: 980px) {
+  .review-layout {
+    grid-template-columns: minmax(240px, 320px) minmax(0, 1fr);
+    align-items: start;
+  }
 }
 
 @media (min-width: 860px) {

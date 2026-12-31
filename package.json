@@ -7,7 +7,8 @@
     "build": "next build && node scripts/migrate.mjs",
     "start": "next start",
     "lint": "eslint",
-    "test": "vitest run"
+    "test": "vitest run",
+    "build:cases": "tsx scripts/build-case-bank.ts"
   },
   "dependencies": {
     "@electric-sql/pglite": "^0.6.4",
@@ -26,6 +27,7 @@
     "eslint": "^9",
     "eslint-config-next": "15.5.9",
     "tailwindcss": "^4",
+    "tsx": "^4.23.18",
     "typescript": "^5",
     "vitest": "^3.2.4"
   }

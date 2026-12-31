@@ -1,6 +1,6 @@
 # Adaptive Medical Learning Tool
 
-Adaptive learning for healthcare professionals who want sharper interpretation of EKGs, EEGs, and other clinical tests. The current app, **EKGuide**, generates synthetic practice records, asks for observations, reasoning, and a final interpretation, and returns immediate teaching feedback.
+Adaptive learning for healthcare professionals who want sharper interpretation of EKGs, EEGs, and other clinical tests. The current app, **EKGuide**, serves a fixed bank of synthetic practice records, asks for observations, reasoning, and a final interpretation, and returns immediate teaching feedback.
 
 **For education only. Not for clinical diagnosis, patient care, or treatment decisions.**
 
@@ -12,6 +12,9 @@ The records are generated for teaching. They are not patient recordings.
 
 ## Features
 
+- Fixed, versioned case bank with 8 stored cases for each EKG rhythm and EEG pattern
+- Learner practice limited to clinician-approved cases, with a preview mode for unverified testing
+- Protected reviewer portal and an admin view for invites, coverage, and review-log export
 - EKG and EEG practice in one trainer, with a modality picker
 - Multiple-choice and free-text answers
 - Rule-based grading with common synonyms and abbreviations
@@ -70,7 +73,9 @@ Later modalities can plug in with their own generator, renderer, answer key, syn
 
 ![EEG feedback with separate scores](docs/screenshots/eeg-feedback.jpg)
 
-![About page with the education and AI notes](docs/screenshots/about.jpg)
+![Approved case showing a physician explanation after the answer](docs/screenshots/physician-explanation.jpg)
+
+![About page describing how cases are verified](docs/screenshots/about.jpg)
 
 ## Tech stack
 
@@ -78,7 +83,7 @@ Later modalities can plug in with their own generator, renderer, answer key, syn
 - TypeScript
 - Tailwind CSS 4
 - Vitest
-- Postgres for tester feedback and the Gemini daily cap, with a local PGlite fallback
+- Postgres for tester feedback, the case-review workflow, and the Gemini daily cap, with a local PGlite fallback
 - Google Gemini (`gemini-3.8-flash`) for optional reasoning comments
 
 ## Local setup
@@ -98,7 +103,8 @@ Progress is stored in the browser under `ekguide.progress.v2`. Older EKG progres
 | Variable | Required | Purpose |
 | --- | --- | --- |
 | `GEMINI_API_KEY` | No | Server-side key for optional Gemini comments. Never commit this value. |
-| `DATABASE_URL` | No for local practice | Postgres connection used by the published app for feedback and the daily Gemini cap. |
+| `DATABASE_URL` | No for local practice | Postgres connection used by the published app for feedback, review state, and the daily Gemini cap. |
+| `REVIEW_ADMIN_KEY` | Yes for reviewer invites | Server-side admin key for `/admin`. Never commit this value. |
 
 If `GEMINI_API_KEY` is unset, EKGuide uses its built-in explanations and still works end to end.
 
@@ -118,9 +124,34 @@ If the key is missing, a limit is reached, or Gemini errors, the app falls back 
 
 Do not enter personal or patient information. On Google’s free Gemini tier, prompts may be used to improve Google’s products.
 
+## Case bank and review workflow
+
+Cases are generated once from the existing EKG and EEG generators with fixed seeds, then stored under `data/case-bank/`. Each case keeps the signal, metadata, answer key, key findings, and teaching note. The bank currently contains 8 cases per pattern: 104 EKG cases and 72 EEG cases.
+
+Review status is one of `draft`, `in_review`, `approved`, or `needs_changes`. Each decision stores the reviewer name, credentials, date, comments, and case version. If a case’s signal or answer key changes, that case returns to `draft` and earlier approvals no longer count.
+
+Learners see only approved cases. Until approvals exist, the app shows **Preview: cases not yet clinician-verified**. An administrator can turn preview mode on so unreviewed cases remain available for testing; those cases are labeled unverified. An approved case shows a badge such as **Verified by Dr. X, MD**.
+
+The default is one independent approval per case. An administrator can require two different reviewers.
+
+### Onboard a reviewer
+
+1. Set `REVIEW_ADMIN_KEY` on the server. Do not commit the value.
+2. Open `/admin` and sign in with that key.
+3. Enter the physician’s name and credentials, then choose **Issue invite**.
+4. Send the reviewer the one-time access code or the invite link. The server stores only a hash of the code.
+5. The reviewer opens `/review`, enters the code, and steps through cases. The portal shows the tracing at full length with grid and calipers, plus the answer key, findings, and teaching note.
+6. The reviewer can edit the teaching note, add a physician explanation, approve the case, or request changes with a comment.
+
+A physician explanation can be text, a YouTube or unlisted YouTube link, or an uploaded MP4/WebM file up to 8 MB. Learners see it after they answer, attributed to the physician.
+
+The admin view lists coverage for each pattern, reviewer activity, and a CSV export of the review log. Revoking an invite ends that reviewer’s access.
+
+To rebuild the stored signals after a generator change, run `npm run build:cases`. That changes signal hashes, so affected cases return to draft and need review again.
+
 ## Clinical review needed
 
-The EKG and EEG records, answer keys, synonyms, and teaching notes need review by a qualified clinician before anyone treats them as a validated teaching standard. In particular, review:
+The stored EKG and EEG records, answer keys, synonyms, and teaching notes still need review by a qualified clinician before anyone treats them as a validated teaching standard. In particular, review:
 
 - EKG rhythm morphology, rates, and distractors
 - EEG montage labels, polarity, and the appearance of each teaching pattern

@@ -1,20 +1,30 @@
 "use client";
 
-import { useEffect, useRef } from "react";
-import type { GeneratedStrip } from "@/lib/ecg/generate";
+import { useEffect, useRef, useState } from "react";
 
 const PX_PER_MM = 6;
+
+export interface EcgDisplay {
+  sampleRate: number;
+  samples: number[];
+  pTimes?: number[];
+  qrsTimes?: number[];
+}
 
 export function EcgStrip({
   strip,
   seconds,
   showLandmarks,
+  calipers = false,
 }: {
-  strip: GeneratedStrip;
+  strip: EcgDisplay;
   seconds: 3 | 5 | 10;
   showLandmarks: boolean;
+  calipers?: boolean;
 }) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
+  const [marks, setMarks] = useState<number[]>([]);
+  const originX = 6 * PX_PER_MM;
 
   useEffect(() => {
     const canvas = canvasRef.current;
@@ -55,7 +65,6 @@ export function EcgStrip({
     }
 
     const baseline = 24 * PX_PER_MM;
-    const originX = 6 * PX_PER_MM;
 
     ctx.strokeStyle = "#1c2430";
     ctx.lineWidth = 1.6;
@@ -81,19 +90,30 @@ export function EcgStrip({
 
     if (showLandmarks) {
       ctx.font = "11px sans-serif";
-      for (const time of strip.pTimes) {
+      for (const time of strip.pTimes ?? []) {
         if (time > seconds) continue;
         const x = originX + time * 25 * PX_PER_MM;
         ctx.fillStyle = "#0f6e6b";
         ctx.fillRect(x - 1, 8, 2, cssHeight - 16);
         ctx.fillText("P", x + 3, 18);
       }
-      for (const time of strip.qrsTimes) {
+      for (const time of strip.qrsTimes ?? []) {
         if (time > seconds) continue;
         const x = originX + time * 25 * PX_PER_MM;
         ctx.fillStyle = "#9b3a3a";
         ctx.fillRect(x - 1, 8, 2, cssHeight - 16);
         ctx.fillText("R", x + 3, 32);
+      }
+    }
+
+    if (calipers) {
+      ctx.strokeStyle = "#0f4c81";
+      ctx.lineWidth = 1.4;
+      for (const x of marks) {
+        ctx.beginPath();
+        ctx.moveTo(x, 0);
+        ctx.lineTo(x, cssHeight);
+        ctx.stroke();
       }
     }
 
@@ -103,11 +123,32 @@ export function EcgStrip({
       const x = originX + second * 25 * PX_PER_MM;
       ctx.fillText(`${second}s`, x + 2, cssHeight - 6);
     }
-  }, [strip, seconds, showLandmarks]);
+  }, [strip, seconds, showLandmarks, calipers, marks, originX]);
+
+  const intervalMs =
+    marks.length === 2 ? Math.round((Math.abs(marks[1] - marks[0]) / (25 * PX_PER_MM)) * 1000) : null;
 
   return (
-    <div className="strip-scroll" role="img" aria-label={`Lead II rhythm strip, ${seconds} seconds`}>
-      <canvas ref={canvasRef} />
+    <div>
+      <div className="strip-scroll" role="img" aria-label={`Lead II rhythm strip, ${seconds} seconds`}>
+        <canvas
+          ref={canvasRef}
+          onClick={(event) => {
+            if (!calipers) return;
+            const rect = event.currentTarget.getBoundingClientRect();
+            const x = event.clientX - rect.left;
+            setMarks((current) => (current.length >= 2 ? [x] : [...current, x]));
+          }}
+        />
+      </div>
+      {calipers ? (
+        <p className="hint">
+          Calipers: click two points on the tracing.{" "}
+          {intervalMs != null
+            ? `Interval ${intervalMs} ms${intervalMs > 0 ? ` · about ${Math.round(60000 / intervalMs)}/min` : ""}.`
+            : "No interval measured yet."}
+        </p>
+      ) : null}
     </div>
   );
 }

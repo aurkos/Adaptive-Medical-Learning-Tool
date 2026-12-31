@@ -10,17 +10,10 @@ import {
   pacificDay,
   readGeminiText,
 } from "@/lib/gemini";
-import {
-  buildCaseFeedback,
-  gradeCase,
-  isModalityId,
-  rebuildCase,
-  type CaseFeedback,
-} from "@/lib/modalities";
+import { getCase, learnerMayOpen, practiceFromRecord } from "@/lib/case-bank";
+import { buildCaseFeedback, gradeCase, type CaseFeedback } from "@/lib/modalities";
 import { allowRequest, clientKey } from "@/lib/rate-limit";
-import type { Difficulty } from "@/lib/rhythms";
 
-const DIFFICULTIES = new Set(["beginner", "intermediate", "advanced"]);
 const MAX_BODY_CHARS = 4000;
 
 function builtinResponse(feedback: CaseFeedback) {
@@ -62,15 +55,7 @@ export async function POST(request: Request) {
   }
 
   const payload = body as Record<string, unknown>;
-  const modality = typeof payload.modality === "string" ? payload.modality : "ekg";
-  const itemId =
-    typeof payload.itemId === "string"
-      ? payload.itemId
-      : typeof payload.rhythm === "string"
-        ? payload.rhythm
-        : "";
-  const difficulty = typeof payload.difficulty === "string" ? payload.difficulty : "";
-  const seed = Number(payload.seed);
+  const caseId = typeof payload.caseId === "string" ? payload.caseId : "";
   const mode = payload.mode === "free" ? "free" : "mcq";
   const diagnosis = typeof payload.diagnosis === "string" ? payload.diagnosis : "";
   const observations = typeof payload.observations === "string" ? payload.observations : "";
@@ -85,14 +70,12 @@ export async function POST(request: Request) {
     return Response.json({ error: "Shorten the diagnosis, observations, or reasoning and try again." }, { status: 400 });
   }
 
-  if (!isModalityId(modality) || !DIFFICULTIES.has(difficulty) || !Number.isFinite(seed)) {
+  const record = await getCase(caseId);
+  if (!record || !(await learnerMayOpen(record))) {
     return Response.json({ error: "The case details were incomplete." }, { status: 400 });
   }
-
-  const practice = rebuildCase(modality, itemId, difficulty as Difficulty, seed >>> 0);
-  if (!practice) {
-    return Response.json({ error: "The case details were incomplete." }, { status: 400 });
-  }
+  const practice = await practiceFromRecord(record);
+  const modality = record.modality;
 
   const graded = gradeCase(practice, mode, diagnosis, selected);
   const builtin = buildCaseFeedback(practice, graded.correct, observations, reasoning, graded.message);

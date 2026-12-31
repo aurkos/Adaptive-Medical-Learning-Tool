@@ -1,25 +1,19 @@
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
-import { EcgStrip } from "@/components/EcgStrip";
-import { EegStrip } from "@/components/EegStrip";
+import { useEffect, useState } from "react";
+import { EcgStrip, type EcgDisplay } from "@/components/EcgStrip";
+import { EegStrip, type EegDisplay } from "@/components/EegStrip";
 import { FeedbackForm } from "@/components/FeedbackForm";
+import { PhysicianExplanation } from "@/components/PhysicianExplanation";
 import { INPUT_LIMITS } from "@/lib/gemini";
 import {
-  buildCaseFeedback,
-  choicesFor,
-  exampleCase,
-  gradeCase,
   itemKey,
   itemName,
   libraryFor,
-  makeCase,
   MODALITIES,
   poolSize,
-  teachingPitfall,
   type CaseFeedback,
   type ModalityId,
-  type PracticeCase,
 } from "@/lib/modalities";
 import {
   accuracyLabel,
@@ -39,6 +33,49 @@ type EkgSeconds = 3 | 5 | 10;
 type EegSeconds = 10 | 15 | 30;
 type Sensitivity = 5 | 7 | 10 | 15;
 
+interface Verification {
+  approved: boolean;
+  label: string;
+}
+
+interface ServedCase {
+  caseId: string;
+  modality: ModalityId;
+  difficulty: Difficulty;
+  verification: Verification;
+  choices: Array<{ id: string; name: string }>;
+  signal: EcgDisplay | EegDisplay;
+}
+
+interface CheckResult {
+  answered: boolean;
+  message: string;
+  itemId?: string;
+  modality?: ModalityId;
+  feedback?: CaseFeedback;
+  pitfall?: string;
+  teachingNote?: string;
+  verification?: Verification;
+  landmarks?: { pTimes: number[]; qrsTimes: number[] } | null;
+  physicianExplanation?: {
+    name: string | null;
+    credentials: string | null;
+    text: string | null;
+    embedUrl: string | null;
+    fileUrl: string | null;
+  } | null;
+}
+
+interface LibraryCard {
+  id: string;
+  name: string;
+  summary: string;
+  features: string[];
+  caseId: string | null;
+  verification: Verification | null;
+  signal: EcgDisplay | EegDisplay | null;
+}
+
 export function TrainerApp() {
   const [view, setView] = useState<View>("practice");
   const [modality, setModality] = useState<ModalityId>("ekg");
@@ -47,7 +84,8 @@ export function TrainerApp() {
   const [ekgSeconds, setEkgSeconds] = useState<EkgSeconds>(5);
   const [eegSeconds, setEegSeconds] = useState<EegSeconds>(10);
   const [sensitivity, setSensitivity] = useState<Sensitivity>(7);
-  const [practice, setPractice] = useState<PracticeCase | null>(null);
+  const [practice, setPractice] = useState<ServedCase | null>(null);
+  const [emptyMessage, setEmptyMessage] = useState<string | null>(null);
   const [diagnosis, setDiagnosis] = useState("");
   const [observations, setObservations] = useState("");
   const [reasoning, setReasoning] = useState("");
@@ -55,22 +93,48 @@ export function TrainerApp() {
   const [feedback, setFeedback] = useState<CaseFeedback | null>(null);
   const [gradeMessage, setGradeMessage] = useState<string | null>(null);
   const [showLandmarks, setShowLandmarks] = useState(false);
+  const [calipers, setCalipers] = useState(false);
   const [progress, setProgress] = useState<ProgressState>(emptyProgress);
   const [reviewMode, setReviewMode] = useState(false);
   const [checking, setChecking] = useState(false);
   const [libraryModality, setLibraryModality] = useState<ModalityId>("ekg");
+  const [libraryCards, setLibraryCards] = useState<LibraryCard[]>([]);
+  const [previewBanner, setPreviewBanner] = useState(false);
+  const [result, setResult] = useState<CheckResult | null>(null);
+  const [landmarks, setLandmarks] = useState<{ pTimes: number[]; qrsTimes: number[] } | null>(null);
 
   useEffect(() => {
     setProgress(loadProgress());
-    setPractice(makeCase("ekg", "beginner"));
+    void loadCase("ekg", null, "beginner");
+    void refreshStatus();
+    // Load the first bank case once on mount.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  const choices = useMemo(() => (practice ? choicesFor(practice) : []), [practice]);
+  useEffect(() => {
+    if (view !== "library") return;
+    void fetch(`/api/practice/library?modality=${libraryModality}`)
+      .then((response) => response.json())
+      .then((data: { entries: LibraryCard[] }) => setLibraryCards(data.entries ?? []))
+      .catch(() => setLibraryCards([]));
+  }, [view, libraryModality]);
+
   const due = dueReview(progress);
 
   function persist(next: ProgressState) {
     setProgress(next);
     saveProgress(next);
+  }
+
+  async function refreshStatus() {
+    try {
+      const response = await fetch("/api/practice/status");
+      if (!response.ok) return;
+      const data = (await response.json()) as { showPreviewBanner: boolean };
+      setPreviewBanner(data.showPreviewBanner);
+    } catch {
+      setPreviewBanner(true);
+    }
   }
 
   function resetAnswer() {
@@ -81,11 +145,28 @@ export function TrainerApp() {
     setFeedback(null);
     setGradeMessage(null);
     setShowLandmarks(false);
+    setResult(null);
+    setLandmarks(null);
   }
 
-  function nextCase(nextModality = modality, preferred?: string | null, nextDifficulty = difficulty) {
-    setPractice(makeCase(nextModality, nextDifficulty, preferred));
+  async function loadCase(nextModality = modality, preferred?: string | null, nextDifficulty = difficulty) {
     resetAnswer();
+    setPractice(null);
+    setEmptyMessage(null);
+    const params = new URLSearchParams({
+      modality: nextModality,
+      difficulty: nextDifficulty,
+    });
+    if (preferred) params.set("pattern", preferred);
+    if (practice?.caseId) params.set("exclude", practice.caseId);
+    const response = await fetch(`/api/practice/next?${params.toString()}`);
+    const data = (await response.json()) as ServedCase & { empty?: boolean; message?: string; approvedCount?: number };
+    if (!response.ok || data.empty) {
+      setEmptyMessage(data.message ?? "No cases are available for this selection.");
+      return;
+    }
+    setPractice(data);
+    void refreshStatus();
   }
 
   function startReview() {
@@ -96,51 +177,73 @@ export function TrainerApp() {
     setReviewMode(true);
     setModality(parsed.modality);
     setView("practice");
-    nextCase(parsed.modality, parsed.itemId);
+    void loadCase(parsed.modality, parsed.itemId);
   }
 
   async function checkAnswer() {
     if (!practice || feedback) return;
-    const graded = gradeCase(practice, mode, diagnosis, selected);
-    if (!graded.answered) {
-      setGradeMessage(graded.message);
-      return;
-    }
-
     setChecking(true);
-    setGradeMessage(graded.message);
-    const builtin = buildCaseFeedback(practice, graded.correct, observations, reasoning, graded.message);
-    setFeedback(builtin);
-    persist(recordAttempt(progress, itemKey(practice.modality, practice.itemId), graded.correct, mode, builtin.scores.total));
-
     try {
-      const response = await fetch("/api/explain", {
+      const response = await fetch("/api/practice/check", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-          modality: practice.modality,
-          itemId: practice.itemId,
-          difficulty: practice.difficulty,
-          seed: practice.seed,
+          caseId: practice.caseId,
           mode,
           selected,
-          diagnosis: mode === "mcq" && selected ? itemName(practice.modality, selected) : diagnosis,
+          diagnosis: mode === "mcq" && selected ? practice.choices.find((choice) => choice.id === selected)?.name ?? "" : diagnosis,
           observations,
           reasoning,
         }),
       });
-      if (response.ok) {
-        const data = (await response.json()) as CaseFeedback;
-        if (data.verdict === builtin.verdict && data.itemName === builtin.itemName) {
-          setFeedback(data);
+      const data = (await response.json()) as CheckResult & { error?: string };
+      if (!response.ok) {
+        setGradeMessage(data.error ?? "The answer could not be checked.");
+        return;
+      }
+      if (!data.answered || !data.feedback || !data.itemId || !data.modality) {
+        setGradeMessage(data.message);
+        return;
+      }
+      setGradeMessage(data.message);
+      setFeedback(data.feedback);
+      setResult(data);
+      setLandmarks(data.landmarks ?? null);
+      persist(recordAttempt(progress, itemKey(data.modality, data.itemId), data.feedback.verdict === "correct", mode, data.feedback.scores.total));
+
+      const explain = await fetch("/api/explain", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          caseId: practice.caseId,
+          mode,
+          selected,
+          diagnosis: mode === "mcq" && selected ? practice.choices.find((choice) => choice.id === selected)?.name ?? "" : diagnosis,
+          observations,
+          reasoning,
+        }),
+      });
+      if (explain.ok) {
+        const explained = (await explain.json()) as CaseFeedback;
+        if (explained.verdict === data.feedback.verdict && explained.itemName === data.feedback.itemName) {
+          setFeedback(explained);
         }
       }
     } catch {
-      // Built-in feedback is already on screen.
+      setGradeMessage("The answer could not be checked.");
     } finally {
       setChecking(false);
     }
   }
+
+  const ekgSignal =
+    practice?.modality === "ekg"
+      ? ({
+          ...(practice.signal as EcgDisplay),
+          pTimes: landmarks?.pTimes,
+          qrsTimes: landmarks?.qrsTimes,
+        } satisfies EcgDisplay)
+      : null;
 
   return (
     <div className="app-shell">
@@ -175,6 +278,12 @@ export function TrainerApp() {
         recordings. Do not enter personal or patient information.
       </p>
 
+      {previewBanner ? (
+        <p className="notice preview-banner" role="status">
+          Preview: cases not yet clinician-verified. Unreviewed cases are labeled until a physician approves them.
+        </p>
+      ) : null}
+
       {view === "practice" ? (
         <main className="practice-layout">
           <section className="panel">
@@ -190,7 +299,7 @@ export function TrainerApp() {
                       onClick={() => {
                         setModality(entry.id);
                         setReviewMode(false);
-                        nextCase(entry.id);
+                        void loadCase(entry.id);
                       }}
                     >
                       {entry.label}
@@ -210,7 +319,7 @@ export function TrainerApp() {
                         setDifficulty(level);
                         setReviewMode(false);
                         if (level === "beginner") setMode("mcq");
-                        nextCase(modality, null, level);
+                        void loadCase(modality, null, level);
                       }}
                     >
                       {level}
@@ -289,17 +398,25 @@ export function TrainerApp() {
                     ? `25 mm/s · 10 mm/mV · ${ekgSeconds} seconds shown`
                     : `30 mm/s · ${sensitivity} µV/mm · ${eegSeconds} seconds shown`}
                 </span>
+                {practice ? (
+                  <span className={practice.verification.approved ? "verify-badge" : "unverified-badge"}>
+                    {practice.verification.label}
+                  </span>
+                ) : null}
               </div>
               <div className="strip-actions">
+                <button type="button" className={calipers ? "secondary active-toggle" : "secondary"} onClick={() => setCalipers((value) => !value)}>
+                  {calipers ? "Hide calipers" : "Show calipers"}
+                </button>
                 <button
                   type="button"
                   className="secondary"
                   onClick={() => {
                     setReviewMode(false);
-                    nextCase();
+                    void loadCase();
                   }}
                 >
-                  {modality === "ekg" ? "Generate new EKG" : "Generate new EEG"}
+                  {modality === "ekg" ? "Next EKG case" : "Next EEG case"}
                 </button>
                 <button type="button" className="secondary" onClick={startReview} disabled={progress.review.length === 0}>
                   Review missed ({due.length} due)
@@ -307,13 +424,12 @@ export function TrainerApp() {
               </div>
             </div>
 
-            {practice?.modality === "ekg" ? (
-              <EcgStrip strip={practice.strip} seconds={ekgSeconds} showLandmarks={showLandmarks} />
-            ) : null}
+            {ekgSignal ? <EcgStrip strip={ekgSignal} seconds={ekgSeconds} showLandmarks={showLandmarks} calipers={calipers} /> : null}
             {practice?.modality === "eeg" ? (
-              <EegStrip record={practice.record} seconds={eegSeconds} sensitivity={sensitivity} />
+              <EegStrip record={practice.signal as EegDisplay} seconds={eegSeconds} sensitivity={sensitivity} calipers={calipers} />
             ) : null}
-            {!practice ? <p>Preparing a case…</p> : null}
+            {!practice && !emptyMessage ? <p>Preparing a case…</p> : null}
+            {emptyMessage ? <p className="form-status">{emptyMessage}</p> : null}
             <p className="hint">
               {reviewMode
                 ? "Review case from your missed-item queue."
@@ -328,7 +444,7 @@ export function TrainerApp() {
             <h2>Your read</h2>
             {mode === "mcq" ? (
               <div className="choice-list" role="radiogroup" aria-label="Interpretation choices">
-                {choices.map((choice) => (
+                {(practice?.choices ?? []).map((choice) => (
                   <button
                     key={choice.id}
                     type="button"
@@ -383,7 +499,7 @@ export function TrainerApp() {
             <div className="answer-actions">
               <button
                 type="button"
-                onClick={checkAnswer}
+                onClick={() => void checkAnswer()}
                 disabled={
                   !practice ||
                   Boolean(feedback) ||
@@ -399,7 +515,7 @@ export function TrainerApp() {
                   className="secondary"
                   onClick={() => {
                     if (reviewMode) startReview();
-                    else nextCase();
+                    else void loadCase();
                   }}
                 >
                   Next case
@@ -413,6 +529,9 @@ export function TrainerApp() {
             <section className={`panel feedback-panel ${feedback.verdict}`} aria-live="polite">
               <p className="verdict">{feedback.verdict === "correct" ? "Correct" : "Not quite"}</p>
               <h2>{feedback.itemName}</h2>
+              <p className={result?.verification?.approved ? "verify-badge" : "unverified-badge"}>
+                {result?.verification?.label ?? practice.verification.label}
+              </p>
               <p>{gradeMessage}</p>
               <div className="score-grid">
                 <div>
@@ -442,7 +561,7 @@ export function TrainerApp() {
               </p>
               <h3>Key features on this record</h3>
               <ul>
-                {feedback.features.map((feature) => (
+                {(result?.feedback?.features ?? feedback.features).map((feature) => (
                   <li key={feature}>{feature}</li>
                 ))}
               </ul>
@@ -453,10 +572,11 @@ export function TrainerApp() {
                 ))}
               </ul>
               <h3>Teaching note</h3>
-              <p>{feedback.teaching}</p>
-              <p className="hint">{teachingPitfall(practice)}</p>
+              <p>{result?.teachingNote ?? feedback.teaching}</p>
+              <p className="hint">{result?.pitfall}</p>
               <h3>Your reasoning</h3>
               <p>{feedback.reasoningComment}</p>
+              <PhysicianExplanation explanation={result?.physicianExplanation ?? null} />
               <p className="source-note">
                 {feedback.source === "ai"
                   ? "Reasoning comment generated by Google Gemini. The correct interpretation was decided by the rule-based grader."
@@ -548,7 +668,7 @@ export function TrainerApp() {
                         setReviewMode(true);
                         setModality(parsed.modality);
                         setView("practice");
-                        nextCase(parsed.modality, parsed.itemId);
+                        void loadCase(parsed.modality, parsed.itemId);
                       }}
                     >
                       Practice
@@ -579,22 +699,28 @@ export function TrainerApp() {
             ))}
           </div>
           <div className="library-grid">
-            {libraryFor(libraryModality).map((item) => {
-              const example = exampleCase(libraryModality, item.id);
-              return (
-                <article key={item.id} className="panel">
-                  <h2>{item.name}</h2>
-                  <p>{item.summary}</p>
-                  {example?.modality === "ekg" ? <EcgStrip strip={example.strip} seconds={5} showLandmarks={false} /> : null}
-                  {example?.modality === "eeg" ? <EegStrip record={example.record} seconds={10} sensitivity={7} /> : null}
-                  <ul>
-                    {item.features.map((feature) => (
-                      <li key={feature}>{feature}</li>
-                    ))}
-                  </ul>
-                </article>
-              );
-            })}
+            {(libraryCards.length > 0 ? libraryCards : libraryFor(libraryModality).map((item) => ({ ...item, caseId: null, verification: null, signal: null }))).map((item) => (
+              <article key={item.id} className="panel">
+                <h2>{item.name}</h2>
+                <p>{item.summary}</p>
+                {item.verification ? (
+                  <p className={item.verification.approved ? "verify-badge" : "unverified-badge"}>{item.verification.label}</p>
+                ) : (
+                  <p className="hint">No learner-visible case for this pattern yet.</p>
+                )}
+                {item.signal && libraryModality === "ekg" ? (
+                  <EcgStrip strip={item.signal as EcgDisplay} seconds={5} showLandmarks={false} />
+                ) : null}
+                {item.signal && libraryModality === "eeg" ? (
+                  <EegStrip record={item.signal as EegDisplay} seconds={10} sensitivity={7} />
+                ) : null}
+                <ul>
+                  {item.features.map((feature) => (
+                    <li key={feature}>{feature}</li>
+                  ))}
+                </ul>
+              </article>
+            ))}
           </div>
         </main>
       ) : null}
@@ -609,6 +735,17 @@ export function TrainerApp() {
           <p>
             <strong>For education only, not for clinical diagnosis.</strong> The tracings are generated for practice.
             They are not patient recordings and must not be used to make care decisions.
+          </p>
+          <h3>How cases are verified</h3>
+          <p>
+            Practice cases come from a fixed case bank. Each case stores the tracing, answer key, key findings, and
+            teaching note so the same record can be reviewed. Learners see a case only after the required physician
+            approval. An approved case shows a badge such as “Verified by Dr. X, MD”.
+          </p>
+          <p>
+            Until cases are approved, EKGuide can run in preview mode. Preview cases are labeled unverified and are not
+            presented as clinician-approved teaching material. A physician explanation, when one has been added, appears
+            after the learner answers.
           </p>
           <h3>AI feedback</h3>
           <p>

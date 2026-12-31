@@ -1,26 +1,34 @@
 "use client";
 
-import { useEffect, useRef } from "react";
-import type { GeneratedEeg } from "@/lib/eeg/generate";
+import { useEffect, useRef, useState } from "react";
 
 const PX_PER_MM = 3.4;
 const PAPER_SPEED = 30;
+
+export interface EegDisplay {
+  sampleRate: number;
+  channels: Array<{ label: string; samples: number[] }>;
+}
 
 export function EegStrip({
   record,
   seconds,
   sensitivity,
+  calipers = false,
 }: {
-  record: GeneratedEeg;
+  record: EegDisplay;
   seconds: 10 | 15 | 30;
   sensitivity: 5 | 7 | 10 | 15;
+  calipers?: boolean;
 }) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
+  const [marks, setMarks] = useState<number[]>([]);
+  const labelMm = 22;
+  const originX = labelMm * PX_PER_MM;
 
   useEffect(() => {
     const canvas = canvasRef.current;
     if (!canvas) return;
-    const labelMm = 22;
     const widthMm = labelMm + seconds * PAPER_SPEED + 8;
     const rowMm = 18;
     const heightMm = record.channels.length * rowMm + 22;
@@ -38,17 +46,25 @@ export function EegStrip({
     ctx.fillStyle = "#fbfaf6";
     ctx.fillRect(0, 0, cssWidth, cssHeight);
 
-    ctx.strokeStyle = "#ece4d4";
-    ctx.lineWidth = 1;
-    for (let second = 0; second <= seconds; second += 1) {
-      const x = (labelMm + second * PAPER_SPEED) * PX_PER_MM;
+    for (let mm = 0; mm <= widthMm; mm += 1) {
+      const x = mm * PX_PER_MM;
       ctx.beginPath();
+      ctx.strokeStyle = mm % 5 === 0 ? "#e0d3bc" : "#f0e8da";
+      ctx.lineWidth = mm % 5 === 0 ? 1 : 0.6;
       ctx.moveTo(x, 0);
       ctx.lineTo(x, cssHeight);
       ctx.stroke();
     }
+    for (let mm = 0; mm <= heightMm; mm += 1) {
+      const y = mm * PX_PER_MM;
+      ctx.beginPath();
+      ctx.strokeStyle = mm % 5 === 0 ? "#e0d3bc" : "#f0e8da";
+      ctx.lineWidth = mm % 5 === 0 ? 1 : 0.6;
+      ctx.moveTo(0, y);
+      ctx.lineTo(cssWidth, y);
+      ctx.stroke();
+    }
 
-    const originX = labelMm * PX_PER_MM;
     const uvPerPx = sensitivity / PX_PER_MM;
 
     record.channels.forEach((channel, index) => {
@@ -89,20 +105,50 @@ export function EegStrip({
     ctx.font = "10px sans-serif";
     ctx.fillText("50 µV", calX + 4, calBase - 2);
 
+    if (calipers) {
+      ctx.strokeStyle = "#0f4c81";
+      ctx.lineWidth = 1.4;
+      for (const x of marks) {
+        ctx.beginPath();
+        ctx.moveTo(x, 0);
+        ctx.lineTo(x, cssHeight);
+        ctx.stroke();
+      }
+    }
+
     ctx.fillStyle = "#6b6458";
     for (let second = 0; second <= seconds; second += 5) {
       const x = originX + second * PAPER_SPEED * PX_PER_MM;
       ctx.fillText(`${second}s`, x + 2, cssHeight - 4);
     }
-  }, [record, seconds, sensitivity]);
+  }, [record, seconds, sensitivity, calipers, marks, originX]);
+
+  const intervalMs =
+    marks.length === 2 ? Math.round((Math.abs(marks[1] - marks[0]) / (PAPER_SPEED * PX_PER_MM)) * 1000) : null;
 
   return (
-    <div
-      className="strip-scroll eeg-scroll"
-      role="img"
-      aria-label={`Bipolar EEG, ${seconds} seconds, ${sensitivity} microvolts per millimeter`}
-    >
-      <canvas ref={canvasRef} />
+    <div>
+      <div
+        className="strip-scroll eeg-scroll"
+        role="img"
+        aria-label={`Bipolar EEG, ${seconds} seconds, ${sensitivity} microvolts per millimeter`}
+      >
+        <canvas
+          ref={canvasRef}
+          onClick={(event) => {
+            if (!calipers) return;
+            const rect = event.currentTarget.getBoundingClientRect();
+            const x = event.clientX - rect.left;
+            setMarks((current) => (current.length >= 2 ? [x] : [...current, x]));
+          }}
+        />
+      </div>
+      {calipers ? (
+        <p className="hint">
+          Calipers: click two points on the tracing.{" "}
+          {intervalMs != null ? `Interval ${intervalMs} ms.` : "No interval measured yet."}
+        </p>
+      ) : null}
     </div>
   );
 }
