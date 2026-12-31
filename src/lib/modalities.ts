@@ -21,6 +21,7 @@ import {
   type RhythmId,
 } from "./rhythms";
 import { scoreAttempt, type AttemptScore } from "./score";
+import type { SemanticAssessment, SemanticAvailability } from "./semantic-assessment";
 
 export type ModalityId = "ekg" | "eeg";
 
@@ -41,6 +42,8 @@ export interface CaseFeedback {
   source: "builtin" | "ai";
   scores: AttemptScore;
   gradeMessage: string;
+  semanticAssessment?: SemanticAssessment;
+  semanticAvailability?: SemanticAvailability;
 }
 
 export type PracticeCase =

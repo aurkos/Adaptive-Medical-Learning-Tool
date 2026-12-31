@@ -1,6 +1,5 @@
 import { sql } from "@/lib/db";
 import {
-  acceptGeminiComment,
   GEMINI_DAILY_CAP,
   GEMINI_GLOBAL_PER_MINUTE,
   GEMINI_MODEL,
@@ -13,11 +12,12 @@ import {
 import { getCase, learnerMayOpen, practiceFromRecord } from "@/lib/case-bank";
 import { buildCaseFeedback, gradeCase, type CaseFeedback } from "@/lib/modalities";
 import { allowRequest, clientKey } from "@/lib/rate-limit";
+import { buildSemanticContext, SEMANTIC_INSTRUCTIONS, semanticComment, semanticResponseSchema, validateSemanticAssessment, type SemanticAvailability } from "@/lib/semantic-assessment";
 
 const MAX_BODY_CHARS = 4000;
 
-function builtinResponse(feedback: CaseFeedback) {
-  return Response.json(feedback);
+function builtinResponse(feedback: CaseFeedback, status: SemanticAvailability) {
+  return Response.json({ ...feedback, semanticAvailability: status });
 }
 
 async function reserveDailySlot(day: string): Promise<boolean> {
@@ -75,29 +75,31 @@ export async function POST(request: Request) {
     return Response.json({ error: "The case details were incomplete." }, { status: 400 });
   }
   const practice = await practiceFromRecord(record);
-  const modality = record.modality;
-
   const graded = gradeCase(practice, mode, diagnosis, selected);
+  if (!graded.answered) return Response.json({ error: "Submit a final interpretation first." }, { status: 400 });
   const builtin = buildCaseFeedback(practice, graded.correct, observations, reasoning, graded.message);
+  if (!observations.trim() && !reasoning.trim()) return builtinResponse(builtin, "no_written_response");
   const apiKey = process.env.GEMINI_API_KEY?.trim() ?? "";
-  if (!apiKey) return builtinResponse(builtin);
+  if (!apiKey) return builtinResponse(builtin, "not_configured");
+
+  const context = buildSemanticContext({ practice, feedback: builtin, keyFindings: record.keyFindings, observations, reasoning, diagnosis });
 
   const day = pacificDay();
   if (!allowRequest(`gemini-ip:${ip}`, GEMINI_PER_IP_WINDOW_LIMIT, 10 * 60 * 1000)) {
-    return builtinResponse(builtin);
+    return builtinResponse(builtin, "rate_limited");
   }
   if (!allowRequest(`gemini-ip-day:${ip}:${day}`, GEMINI_PER_IP_DAY_LIMIT, 26 * 60 * 60 * 1000)) {
-    return builtinResponse(builtin);
+    return builtinResponse(builtin, "rate_limited");
   }
   if (!allowRequest("gemini-global-minute", GEMINI_GLOBAL_PER_MINUTE, 60 * 1000)) {
-    return builtinResponse(builtin);
+    return builtinResponse(builtin, "rate_limited");
   }
 
   try {
     const reserved = await reserveDailySlot(day);
-    if (!reserved) return builtinResponse(builtin);
+    if (!reserved) return builtinResponse(builtin, "rate_limited");
   } catch {
-    return builtinResponse(builtin);
+    return builtinResponse(builtin, "unavailable");
   }
 
   try {
@@ -113,7 +115,7 @@ export async function POST(request: Request) {
           systemInstruction: {
             parts: [
               {
-                text: "You are a clinical-interpretation tutor for students. A rule-based grader has already decided whether the learner is correct and what the pattern is. You must agree with that verdict and that pattern. Do not invent a different diagnosis. Do not give clinical treatment advice. Comment only on the learner's observations, reasoning, and the visible features. Reply with two parts: the first line must be exactly VERDICT: correct or VERDICT: incorrect, matching the grader. Then write 2 to 4 short sentences.",
+                text: SEMANTIC_INSTRUCTIONS,
               },
             ],
           },
@@ -122,39 +124,33 @@ export async function POST(request: Request) {
               role: "user",
               parts: [
                 {
-                  text: JSON.stringify({
-                    modality,
-                    graderVerdict: graded.correct ? "correct" : "incorrect",
-                    correctPattern: builtin.itemName,
-                    keyFeatures: builtin.features,
-                    learnerDiagnosis: diagnosis.slice(0, INPUT_LIMITS.diagnosis),
-                    learnerObservations: observations.slice(0, INPUT_LIMITS.observations),
-                    learnerReasoning: reasoning.slice(0, INPUT_LIMITS.reasoning),
-                    measurements: builtin.measurements,
-                    scores: builtin.scores,
-                  }),
+                  text: JSON.stringify(context),
                 },
               ],
             },
           ],
           generationConfig: {
-            temperature: 0.3,
-            maxOutputTokens: 280,
+            temperature: 0.2,
+            maxOutputTokens: 2048,
+            responseMimeType: "application/json",
+            responseJsonSchema: semanticResponseSchema(context),
           },
         }),
-        signal: AbortSignal.timeout(12000),
+        signal: AbortSignal.timeout(20000),
       },
     );
 
-    if (!response.ok) return builtinResponse(builtin);
-    const comment = acceptGeminiComment(readGeminiText(await response.json()), graded.correct);
-    if (!comment) return builtinResponse(builtin);
+    if (!response.ok) return builtinResponse(builtin, response.status === 429 ? "rate_limited" : "unavailable");
+    const assessment = validateSemanticAssessment(readGeminiText(await response.json()), context);
+    if (!assessment) return builtinResponse(builtin, "unavailable");
     return Response.json({
       ...builtin,
-      reasoningComment: comment,
+      reasoningComment: semanticComment(assessment),
       source: "ai",
+      semanticAssessment: assessment,
+      semanticAvailability: "assessed",
     });
   } catch {
-    return builtinResponse(builtin);
+    return builtinResponse(builtin, "unavailable");
   }
 }

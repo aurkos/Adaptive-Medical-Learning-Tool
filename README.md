@@ -84,7 +84,7 @@ Later modalities can plug in with their own generator, renderer, answer key, syn
 - Tailwind CSS 4
 - Vitest
 - Postgres for tester feedback, the case-review workflow, and the Gemini daily cap, with a local PGlite fallback
-- Google Gemini (`gemini-3.8-flash`) for optional reasoning comments
+- Google Gemini (`gemini-3.8-flash`) for optional provisional semantic feedback
 
 ## Local setup
 
@@ -112,7 +112,7 @@ Do not put API keys in the repository, screenshots, or client-side code.
 
 ## AI usage and abuse limits
 
-Gemini is used only for optional comments on observations and reasoning. The correct interpretation is always decided by the rule-based grader. A Gemini comment is shown only when it agrees with that verdict.
+Gemini is used only for optional, provisional skill-level feedback on observations and reasoning. The correct interpretation and numerical scores are always decided by the rule-based grader. The AI assessment must preserve that verdict and pass the structured response and evidence checks described below. The server falls back to the built-in feedback when it cannot validate the result.
 
 When a key is configured, the server applies:
 
@@ -169,3 +169,67 @@ The stored EKG and EEG records, answer keys, synonyms, and teaching notes still 
 ## Disclaimer
 
 EKGuide is an education tool. It does not diagnose, monitor, or recommend treatment. Synthetic practice records are not a substitute for supervised clinical training or care of a real patient.
+
+## Development branch: confidence, self-correction, and semantic skill assessment
+
+This prototype moves EKGuide toward more informative formative assessment without replacing its deterministic grading or changing the clinical case bank. It records how a learner reaches an interpretation and provides provisional, skill-specific feedback on their written reasoning.
+
+### Confidence and self-correction
+
+**Why:** A correct final answer alone cannot show whether a learner recognized the pattern immediately, reasoned through an initial mistake, or guessed. An incorrect answer with high confidence can also reveal a misconception worth revisiting. Recording independent initial and final confidence alongside the outcome makes these distinctions visible without awarding or subtracting points for confidence.
+
+The assessment separates first impressions from final answers in both multiple-choice and free-text modes:
+
+1. Record an initial interpretation and optional confidence rating, or skip the first impression.
+2. Write observations and reasoning in free text. A saved first impression is read-only.
+3. Keep or revise the interpretation and optionally record a fresh final confidence rating. Initial confidence never carries over, and changing an answer clears its current rating. Only the final submission reveals grading feedback.
+
+Both interpretations are evaluated through the same existing rule-based grader. No AI key is required; confidence and revision outcomes do not affect grades. Skipped first impressions do not count as revisions.
+
+The Progress view summarizes the most recent 40 locally stored attempts, including mean final confidence, high-confidence misses (80% or higher), and self-corrections. Unrated responses are excluded from confidence averages. Only derived outcomes and confidence ratings are added to browser history, not the raw initial interpretation. Existing browser progress remains compatible.
+
+Validate with:
+
+```powershell
+npm.cmd test
+npx.cmd tsc --noEmit
+npm.cmd run dev
+```
+
+For a direct API smoke test against a fresh in-memory preview database (does not change local practice records), run:
+```powershell
+npx.cmd tsx scripts/smoke-reflection.ts
+```
+
+### Provisional semantic skill assessment
+
+**Why:** Rule-based answer normalization and scoring provide a stable, explainable baseline, but rigid keyword matching can miss equivalent language, negation, approximate measurements, or contradictions in free-text responses. The semantic prototype offers a way to evaluate the meaning of written observations against the stored case, while keeping final interpretation correctness and numerical scores independent of AI. It distinguishes an unaddressed or uncertain skill from an explicitly incorrect statement.
+
+The same `/api/explain` endpoint now requests structured skill-level assessments rather than a generic Gemini comment. It sends the existing case findings, measurements, a modality-specific rubric and the learner's written observations/reasoning. Each skill is assessed as correct, partial, incorrect, not addressed or uncertain. The server validates the response structure, fixed verdict, skill IDs, verbatim learner evidence and references to the case; it rejects malformed or unsupported results and displays built-in feedback. This validation does not prove semantic correctness; test with clinician-reviewed examples before relying on AI feedback.
+
+The existing numerical score remains a separate built-in baseline; the provisional AI result does not modify grades or browser progress. EKG and EEG have separate rubrics. EKG covers rate, regularity, atrial activity, AV conduction, QRS characteristics, and interpretive reasoning. EEG covers background activity, distribution, morphology, timing, artifact discrimination, and interpretive reasoning. Each demonstrated or incorrect skill must cite the learner's actual wording and a stored case reference. That traceability helps learners and reviewers inspect why feedback was shown, but is not a substitute for validation of the model's clinical judgment. Skill history and adaptive selection are future work. No extra AI request is made beyond the existing explanation request, and empty written responses do not use Gemini quota.
+
+To enable live semantic grading, create `.env.local` in the project root (the same folder as `package.json`) and set `GEMINI_API_KEY=your_key_here`. Obtain a key from Google AI Studio. Keep this file local and restart the dev server. Do not put a real key in `.env.example`, source code, or Git. Without a key, the app still runs with built-in feedback. Do not enter personal or patient information.
+
+Run a no-network smoke test of the route with a simulated AI response:
+
+```powershell
+npx.cmd tsx scripts/smoke-semantic.ts
+```
+
+This prototype is for educational use only. Per-student accounts and server-side profiles are not yet implemented.
+
+### Verification and test results
+
+The following checks were executed locally on December 31, 2026, on Windows, with the modified prototype:
+
+| Check | Result | Coverage |
+| --- | --- | --- |
+| `npm.cmd test` | Pass: 60 tests across 14 test files | Existing EKG/EEG generation, grading, scoring, case-bank and review tests, plus reflection state/outcomes and semantic response validation |
+| `npx.cmd tsc --noEmit` | Pass (exit 0) | TypeScript type checking |
+| `npx.cmd tsx scripts/smoke-reflection.ts` | Pass (exit 0) | Multiple-choice and free-text revisions, skipped first impressions, explicit 0% confidence, independent initial/final ratings, and unchanged legacy scores |
+| `npx.cmd tsx scripts/smoke-semantic.ts` | Pass (exit 0) | No API key, no written response, accepted structured mock AI response, rejected fabricated evidence, and unchanged built-in scores |
+
+A reflection API test demonstrated a self-correction from an incorrect initial answer (35% confidence) to a correct final answer (90% confidence), without changing the underlying scoring. The semantic API test intercepted the AI transport rather than calling Gemini; it demonstrated that a real learner quote and valid reference can be accepted, while fabricated evidence is discarded and the application returns built-in feedback. These checks used an in-memory preview database rather than modifying the learner's local database.
+
+Passing these checks establishes software behavior, not medical validity or live-model accuracy. Live Gemini responses, clinical assessment reliability, and longer-term learning outcomes still require separate evaluation with clinician-reviewed cases and representative learner responses. The prototype does not implement per-student accounts, longitudinal server-side skill profiles, or adaptive difficulty based on semantic skill history.

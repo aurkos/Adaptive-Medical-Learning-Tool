@@ -455,3 +455,33 @@ td {
     grid-template-columns: 1fr 1fr;
   }
 }
+
+/* Optional metacognition capture. It does not change answer grading. */
+.reflection-card {
+  background: #f7f3eb;
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  padding: 12px 14px;
+  margin: 12px 0;
+}
+.reflection-card label { margin: 0 0 8px; }
+.confidence-label, .confidence-scale {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.confidence-label output { font-weight: 700; color: var(--accent); }
+.confidence-scale { color: var(--muted); font-size: .83rem; }
+input.confidence-slider { accent-color: var(--accent); padding: 0; }
+.reflection-button {
+  color: var(--accent);
+  background: white;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  padding: .5rem .75rem;
+  cursor: pointer;
+}
+.reflection-card h3 { margin-top: 0; }
+.semantic-skill { padding: 0.6rem 0; border-top: 1px solid var(--line); }
+.semantic-skill dd { margin: 0.35rem 0 0; overflow-wrap: anywhere; }

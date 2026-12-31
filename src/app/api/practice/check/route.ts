@@ -8,6 +8,7 @@ import {
 import { buildCaseFeedback, gradeCase, teachingPitfall, type CaseFeedback } from "@/lib/modalities";
 import { INPUT_LIMITS } from "@/lib/gemini";
 import { youtubeEmbedUrl } from "@/lib/youtube";
+import { buildReflection, parseConfidence, parseInitialAnswer } from "@/lib/reflection";
 
 export const dynamic = "force-dynamic";
 
@@ -48,6 +49,17 @@ export async function POST(request: Request) {
     return Response.json({ answered: false, message: graded.message });
   }
 
+  // This is deliberately evaluated only after final submission; capturing an
+  // initial answer must never reveal whether it was correct.
+  const initial = parseInitialAnswer(payload.initialAnswer, mode, INPUT_LIMITS.diagnosis);
+  const initialGrade = initial ? gradeCase(practice, initial.mode, initial.diagnosis, initial.selected) : null;
+  const reflection = buildReflection(
+    graded.correct,
+    parseConfidence(payload.confidence),
+    initialGrade?.answered ? initialGrade.correct : null,
+    initial?.confidence ?? null,
+  );
+
   const feedback: CaseFeedback = buildCaseFeedback(
     practice,
     graded.correct,
@@ -64,6 +76,7 @@ export async function POST(request: Request) {
     itemId: record.patternId,
     modality: record.modality,
     feedback,
+    reflection,
     pitfall: record.pitfall || teachingPitfall(practice),
     teachingNote: record.teachingNote,
     keyFindings: record.keyFindings,

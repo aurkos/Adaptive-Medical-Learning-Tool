@@ -1,10 +1,11 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useReducer, useState } from "react";
 import { EcgStrip, type EcgDisplay } from "@/components/EcgStrip";
 import { EegStrip, type EegDisplay } from "@/components/EegStrip";
 import { FeedbackForm } from "@/components/FeedbackForm";
 import { PhysicianExplanation } from "@/components/PhysicianExplanation";
+import { SemanticFeedback } from "@/components/SemanticFeedback";
 import { INPUT_LIMITS } from "@/lib/gemini";
 import {
   itemKey,
@@ -26,6 +27,8 @@ import {
   type ProgressState,
 } from "@/lib/progress";
 import type { Difficulty } from "@/lib/rhythms";
+import { reflectionMessage, summarizeReflections, type AttemptReflection } from "@/lib/reflection";
+import { emptyReflectionFlow, hasDraftAnswer, reflectionFlowReducer, type AnswerDraft } from "@/lib/reflection-flow";
 
 type View = "practice" | "progress" | "library" | "about";
 type Mode = "free" | "mcq";
@@ -54,6 +57,7 @@ interface CheckResult {
   modality?: ModalityId;
   feedback?: CaseFeedback;
   pitfall?: string;
+  reflection?: AttemptReflection | null;
   teachingNote?: string;
   verification?: Verification;
   landmarks?: { pTimes: number[]; qrsTimes: number[] } | null;
@@ -76,6 +80,44 @@ interface LibraryCard {
   signal: EcgDisplay | EegDisplay | null;
 }
 
+function ConfidenceRating({ stage, value, disabled, onChange }: {
+  stage: "initial" | "final";
+  value: number | null;
+  disabled: boolean;
+  onChange: (value: number | null) => void;
+}) {
+  const id = `${stage}-confidence-rating`;
+  return (
+    <div className="reflection-card">
+      <label htmlFor={id}>
+        <span className="confidence-label">
+          {stage === "initial" ? "Initial confidence" : "Final confidence"} (optional)
+          <output htmlFor={id}>{value === null ? "Not rated" : value + "%"}</output>
+        </span>
+        <input
+          id={id}
+          className="confidence-slider"
+          type="range"
+          min={0}
+          max={100}
+          step={5}
+          value={value ?? 50}
+          aria-valuetext={value === null ? "Not rated" : value + " percent"}
+          onChange={(event) => onChange(Number(event.target.value))}
+          onPointerUp={(event) => onChange(Number(event.currentTarget.value))}
+          disabled={disabled}
+        />
+        <span className="confidence-scale"><span>0% - guessing</span><span>100% - certain</span></span>
+      </label>
+      {!disabled ? (
+        value === null
+          ? <button type="button" className="reflection-button" onClick={() => onChange(50)}>Record 50%</button>
+          : <button type="button" className="reflection-button" onClick={() => onChange(null)}>Clear rating</button>
+      ) : null}
+    </div>
+  );
+}
+
 export function TrainerApp() {
   const [view, setView] = useState<View>("practice");
   const [modality, setModality] = useState<ModalityId>("ekg");
@@ -86,10 +128,11 @@ export function TrainerApp() {
   const [sensitivity, setSensitivity] = useState<Sensitivity>(7);
   const [practice, setPractice] = useState<ServedCase | null>(null);
   const [emptyMessage, setEmptyMessage] = useState<string | null>(null);
-  const [diagnosis, setDiagnosis] = useState("");
+  const [flow, dispatchFlow] = useReducer(reflectionFlowReducer, undefined, emptyReflectionFlow);
+  const { initialAnswer, stage, draft } = flow;
+  const { diagnosis, selected, confidence } = draft;
   const [observations, setObservations] = useState("");
   const [reasoning, setReasoning] = useState("");
-  const [selected, setSelected] = useState<string | null>(null);
   const [feedback, setFeedback] = useState<CaseFeedback | null>(null);
   const [gradeMessage, setGradeMessage] = useState<string | null>(null);
   const [showLandmarks, setShowLandmarks] = useState(false);
@@ -120,6 +163,20 @@ export function TrainerApp() {
   }, [view, libraryModality]);
 
   const due = dueReview(progress);
+  const reflectionStats = summarizeReflections(progress.history);
+  const hasAnswer = hasDraftAnswer(draft, mode);
+  const answerLocked = !practice || Boolean(feedback) || checking;
+
+  function editDraft(patch: Partial<AnswerDraft>) {
+    if (answerLocked) return;
+    dispatchFlow({ type: "edit", stage, patch });
+  }
+
+  function changeMode(next: Mode) {
+    if (stage !== "initial" || checking || feedback || mode === next) return;
+    setMode(next);
+    dispatchFlow({ type: "reset" });
+  }
 
   function persist(next: ProgressState) {
     setProgress(next);
@@ -138,10 +195,9 @@ export function TrainerApp() {
   }
 
   function resetAnswer() {
-    setDiagnosis("");
+    dispatchFlow({ type: "reset" });
     setObservations("");
     setReasoning("");
-    setSelected(null);
     setFeedback(null);
     setGradeMessage(null);
     setShowLandmarks(false);
@@ -180,8 +236,13 @@ export function TrainerApp() {
     void loadCase(parsed.modality, parsed.itemId);
   }
 
+  function continueToReasoning(capture: boolean) {
+    if (answerLocked) return;
+    dispatchFlow({ type: "advance", mode, capture });
+  }
+
   async function checkAnswer() {
-    if (!practice || feedback) return;
+    if (!practice || feedback || checking || stage !== "final" || !hasAnswer) return;
     setChecking(true);
     try {
       const response = await fetch("/api/practice/check", {
@@ -194,6 +255,8 @@ export function TrainerApp() {
           diagnosis: mode === "mcq" && selected ? practice.choices.find((choice) => choice.id === selected)?.name ?? "" : diagnosis,
           observations,
           reasoning,
+          initialAnswer,
+          confidence,
         }),
       });
       const data = (await response.json()) as CheckResult & { error?: string };
@@ -209,9 +272,10 @@ export function TrainerApp() {
       setFeedback(data.feedback);
       setResult(data);
       setLandmarks(data.landmarks ?? null);
-      persist(recordAttempt(progress, itemKey(data.modality, data.itemId), data.feedback.verdict === "correct", mode, data.feedback.scores.total));
+      persist(recordAttempt(progress, itemKey(data.modality, data.itemId), data.feedback.verdict === "correct", mode, data.feedback.scores.total, Date.now(), data.reflection));
 
-      const explain = await fetch("/api/explain", {
+      try {
+        const explain = await fetch("/api/explain", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
@@ -222,12 +286,17 @@ export function TrainerApp() {
           observations,
           reasoning,
         }),
-      });
-      if (explain.ok) {
-        const explained = (await explain.json()) as CaseFeedback;
-        if (explained.verdict === data.feedback.verdict && explained.itemName === data.feedback.itemName) {
-          setFeedback(explained);
+        });
+        if (explain.ok) {
+          const explained = (await explain.json()) as CaseFeedback;
+          if (explained.verdict === data.feedback.verdict && explained.itemName === data.feedback.itemName) {
+            setFeedback(explained);
+            return;
+          }
         }
+        setFeedback({ ...data.feedback, semanticAvailability: "unavailable" });
+      } catch {
+        setFeedback({ ...data.feedback, semanticAvailability: "unavailable" });
       }
     } catch {
       setGradeMessage("The answer could not be checked.");
@@ -244,6 +313,38 @@ export function TrainerApp() {
           qrsTimes: landmarks?.qrsTimes,
         } satisfies EcgDisplay)
       : null;
+
+  function interpretationInput() {
+    const label = stage === "initial" ? "Initial interpretation" : "Final interpretation";
+    return mode === "mcq" ? (
+      <div className="choice-list" role="radiogroup" aria-label={label}>
+        {(practice?.choices ?? []).map((choice) => (
+          <button
+            key={choice.id}
+            type="button"
+            role="radio"
+            aria-checked={selected === choice.id}
+            className={selected === choice.id ? "choice active" : "choice"}
+            disabled={answerLocked}
+            onClick={() => editDraft({ selected: choice.id })}
+          >
+            {choice.name}
+          </button>
+        ))}
+      </div>
+    ) : (
+      <label>
+        {label}
+        <input
+          value={diagnosis}
+          onChange={(event) => editDraft({ diagnosis: event.target.value })}
+          placeholder={modality === "ekg" ? "e.g. atrial fibrillation, AVNRT, CHB" : "e.g. 3 Hz spike-and-wave, eye blinks"}
+          maxLength={INPUT_LIMITS.diagnosis}
+          disabled={answerLocked}
+        />
+      </label>
+    );
+  }
 
   return (
     <div className="app-shell">
@@ -296,6 +397,7 @@ export function TrainerApp() {
                       key={entry.id}
                       type="button"
                       className={modality === entry.id ? "active" : ""}
+                      disabled={checking}
                       onClick={() => {
                         setModality(entry.id);
                         setReviewMode(false);
@@ -315,6 +417,7 @@ export function TrainerApp() {
                       key={level}
                       type="button"
                       className={difficulty === level ? "active" : ""}
+                      disabled={checking}
                       onClick={() => {
                         setDifficulty(level);
                         setReviewMode(false);
@@ -330,10 +433,10 @@ export function TrainerApp() {
               <fieldset>
                 <legend>Answer mode</legend>
                 <div className="segmented">
-                  <button type="button" className={mode === "mcq" ? "active" : ""} onClick={() => setMode("mcq")}>
+                  <button type="button" className={mode === "mcq" ? "active" : ""} disabled={stage !== "initial" || Boolean(feedback) || checking} onClick={() => changeMode("mcq")}>
                     Multiple choice
                   </button>
-                  <button type="button" className={mode === "free" ? "active" : ""} onClick={() => setMode("free")}>
+                  <button type="button" className={mode === "free" ? "active" : ""} disabled={stage !== "initial" || Boolean(feedback) || checking} onClick={() => changeMode("free")}>
                     Free text
                   </button>
                 </div>
@@ -411,6 +514,7 @@ export function TrainerApp() {
                 <button
                   type="button"
                   className="secondary"
+                  disabled={checking}
                   onClick={() => {
                     setReviewMode(false);
                     void loadCase();
@@ -418,7 +522,7 @@ export function TrainerApp() {
                 >
                   {modality === "ekg" ? "Next EKG case" : "Next EEG case"}
                 </button>
-                <button type="button" className="secondary" onClick={startReview} disabled={progress.review.length === 0}>
+                <button type="button" className="secondary" onClick={startReview} disabled={checking || progress.review.length === 0}>
                   Review missed ({due.length} due)
                 </button>
               </div>
@@ -441,87 +545,79 @@ export function TrainerApp() {
           </section>
 
           <section className="panel answer-panel">
-            <h2>Your read</h2>
-            {mode === "mcq" ? (
-              <div className="choice-list" role="radiogroup" aria-label="Interpretation choices">
-                {(practice?.choices ?? []).map((choice) => (
-                  <button
-                    key={choice.id}
-                    type="button"
-                    role="radio"
-                    aria-checked={selected === choice.id}
-                    className={selected === choice.id ? "choice active" : "choice"}
-                    disabled={Boolean(feedback)}
-                    onClick={() => setSelected(choice.id)}
-                  >
-                    {choice.name}
-                  </button>
-                ))}
-              </div>
+            <h2>1. Initial interpretation</h2>
+            {stage === "initial" ? (
+              <>
+                <p className="hint">Record your first impression before writing your reasoning. This step is optional and gives no grading feedback.</p>
+                {interpretationInput()}
+                <ConfidenceRating stage="initial" value={confidence} disabled={answerLocked} onChange={(value) => editDraft({ confidence: value })} />
+                <div className="answer-actions">
+                  <button type="button" onClick={() => continueToReasoning(true)} disabled={answerLocked || !hasAnswer}>Save initial interpretation &amp; continue</button>
+                  <button type="button" className="secondary" onClick={() => continueToReasoning(false)} disabled={answerLocked}>Skip initial interpretation</button>
+                </div>
+              </>
             ) : (
-              <label>
-                Interpretation
-                <input
-                  value={diagnosis}
-                  onChange={(event) => setDiagnosis(event.target.value)}
-                  placeholder={modality === "ekg" ? "e.g. atrial fibrillation, AVNRT, CHB" : "e.g. 3 Hz spike-and-wave, eye blinks"}
-                  maxLength={INPUT_LIMITS.diagnosis}
-                  disabled={Boolean(feedback)}
-                />
-              </label>
+              <>
+                <div className="reflection-card" role="status">
+                  {initialAnswer ? (
+                    <>
+                      <p><strong>{initialAnswer.mode === "mcq" ? practice?.choices.find((choice) => choice.id === initialAnswer.selected)?.name ?? initialAnswer.selected : initialAnswer.diagnosis}</strong></p>
+                      <p>Initial confidence: <strong>{initialAnswer.confidence === null ? "Not rated" : initialAnswer.confidence + "%"}</strong></p>
+                      <p className="hint">First impression saved. You can revise your final interpretation below.</p>
+                    </>
+                  ) : <p>First impression skipped.</p>}
+                </div>
+                <h2>2. Observations and reasoning</h2>
+                <label>
+                  Observations
+                  <textarea
+                    value={observations}
+                    onChange={(event) => setObservations(event.target.value)}
+                    placeholder={
+                      modality === "ekg"
+                        ? "Rate, regularity, P waves, PR interval, QRS width."
+                        : "Background, symmetry, where activity is maximal, spikes, slowing, artifact."
+                    }
+                    rows={3}
+                    maxLength={INPUT_LIMITS.observations}
+                    disabled={answerLocked}
+                  />
+                </label>
+                <label>
+                  Reasoning
+                  <textarea
+                    value={reasoning}
+                    onChange={(event) => setReasoning(event.target.value)}
+                    placeholder="How those observations support the interpretation."
+                    rows={3}
+                    maxLength={INPUT_LIMITS.reasoning}
+                    disabled={answerLocked}
+                  />
+                </label>
+                <h2>3. Final interpretation</h2>
+                <p className="hint">Keep or revise your answer based on what you observed. Rate your confidence again before checking, if you wish.</p>
+                {interpretationInput()}
+                <ConfidenceRating stage="final" value={confidence} disabled={answerLocked} onChange={(value) => editDraft({ confidence: value })} />
+                <div className="answer-actions">
+                  <button type="button" onClick={() => void checkAnswer()} disabled={answerLocked || !hasAnswer}>
+                    {checking && !feedback ? "Checking..." : "Check your interpretation"}
+                  </button>
+                  {feedback ? (
+                    <button
+                      type="button"
+                      className="secondary"
+                      disabled={checking}
+                      onClick={() => {
+                        if (reviewMode) startReview();
+                        else void loadCase();
+                      }}
+                    >
+                      Next case
+                    </button>
+                  ) : null}
+                </div>
+              </>
             )}
-            <label>
-              Observations
-              <textarea
-                value={observations}
-                onChange={(event) => setObservations(event.target.value)}
-                placeholder={
-                  modality === "ekg"
-                    ? "Rate, regularity, P waves, PR interval, QRS width…"
-                    : "Background, symmetry, where activity is maximal, spikes, slowing, artifact…"
-                }
-                rows={3}
-                maxLength={INPUT_LIMITS.observations}
-                disabled={Boolean(feedback)}
-              />
-            </label>
-            <label>
-              Reasoning
-              <textarea
-                value={reasoning}
-                onChange={(event) => setReasoning(event.target.value)}
-                placeholder="How those observations support the interpretation…"
-                rows={3}
-                maxLength={INPUT_LIMITS.reasoning}
-                disabled={Boolean(feedback)}
-              />
-            </label>
-            <div className="answer-actions">
-              <button
-                type="button"
-                onClick={() => void checkAnswer()}
-                disabled={
-                  !practice ||
-                  Boolean(feedback) ||
-                  checking ||
-                  (mode === "mcq" ? !selected : diagnosis.trim().length === 0)
-                }
-              >
-                Check your interpretation
-              </button>
-              {feedback ? (
-                <button
-                  type="button"
-                  className="secondary"
-                  onClick={() => {
-                    if (reviewMode) startReview();
-                    else void loadCase();
-                  }}
-                >
-                  Next case
-                </button>
-              ) : null}
-            </div>
             {gradeMessage && !feedback ? <p className="form-status">{gradeMessage}</p> : null}
           </section>
 
@@ -533,6 +629,8 @@ export function TrainerApp() {
                 {result?.verification?.label ?? practice.verification.label}
               </p>
               <p>{gradeMessage}</p>
+              <h3>Built-in grade</h3>
+              <p className="hint">The original rule-based score is kept separate from the provisional semantic assessment.</p>
               <div className="score-grid">
                 <div>
                   <strong>
@@ -559,6 +657,16 @@ export function TrainerApp() {
               <p className="score-total">
                 Total {feedback.scores.total}/{feedback.scores.max}
               </p>
+              {result?.reflection ? (
+                <div className="reflection-card">
+                  <h3>Your reflection</h3>
+                  <p>{reflectionMessage(result.reflection)}</p>
+                  {result.reflection.initialConfidence !== null ? <p>Initial confidence: <strong>{result.reflection.initialConfidence}%</strong></p> : null}
+                  {result.reflection.finalConfidence !== null ? <p>Final confidence: <strong>{result.reflection.finalConfidence}%</strong></p> : null}
+                  <p className="hint">Confidence and revision history do not affect your grade.</p>
+                </div>
+              ) : null}
+              <SemanticFeedback feedback={feedback} pending={checking && !feedback.semanticAvailability} />
               <h3>Key features on this record</h3>
               <ul>
                 {(result?.feedback?.features ?? feedback.features).map((feature) => (
@@ -579,8 +687,8 @@ export function TrainerApp() {
               <PhysicianExplanation explanation={result?.physicianExplanation ?? null} />
               <p className="source-note">
                 {feedback.source === "ai"
-                  ? "Reasoning comment generated by Google Gemini. The correct interpretation was decided by the rule-based grader."
-                  : "Explanation from EKGuide’s built-in notes. Gemini comments appear only when a key is configured and the daily limit has not been reached."}
+                  ? "The provisional skill assessment uses Google Gemini and the stored case reference. The interpretation and numerical score are decided by the built-in grader."
+                  : "Explanation from EKGuide's built-in notes. Semantic grading needs a configured Gemini key and available quota."}
               </p>
               {practice.modality === "ekg" ? (
                 <label className="landmark-toggle">
@@ -618,6 +726,13 @@ export function TrainerApp() {
               <strong>{progress.bestStreak}</strong>
               <span>Best streak</span>
             </div>
+          </div>
+          <h3>Confidence and self-correction</h3>
+          <p className="hint">Based on the most recent 40 attempts saved in this browser. Ratings are self-reported, not proof of clinical competency.</p>
+          <div className="stat-row">
+            <div><strong>{reflectionStats.meanConfidence === null ? "-" : reflectionStats.meanConfidence + "%"}</strong><span>Mean final confidence ({reflectionStats.rated} rated)</span></div>
+            <div><strong>{reflectionStats.highConfidenceErrors}</strong><span>Incorrect with confidence at least 80%</span></div>
+            <div><strong>{reflectionStats.selfCorrected}/{reflectionStats.assessedInitial}</strong><span>Incorrect to correct before feedback</span></div>
           </div>
           {MODALITIES.map((entry) => (
             <section key={entry.id}>
@@ -663,6 +778,7 @@ export function TrainerApp() {
                     <button
                       type="button"
                       className="secondary"
+                      disabled={checking}
                       onClick={() => {
                         if (!parsed) return;
                         setReviewMode(true);
@@ -749,9 +865,10 @@ export function TrainerApp() {
           </p>
           <h3>AI feedback</h3>
           <p>
-            Optional reasoning comments are generated by Google Gemini. The correct interpretation is always decided by
-            EKGuide’s rule-based grader, and Gemini is asked to agree with that result. If the Gemini key is missing, the
-            daily limit is reached, or Gemini errors, EKGuide shows its built-in explanation instead.
+            Optional semantic skill assessments use Google Gemini to compare written observations and reasoning against the
+            stored synthetic case findings. AI feedback is provisional; the final interpretation and numerical score are
+            still decided by EKGuide&apos;s built-in grader. If the Gemini key is missing, the daily limit is reached, or a result
+            cannot be validated, EKGuide shows its built-in explanation instead.
           </p>
           <p>
             Do not enter personal or patient information in the interpretation, observations, reasoning, or feedback

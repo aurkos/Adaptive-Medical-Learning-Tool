@@ -1,4 +1,5 @@
 import type { ModalityId } from "./modalities";
+import type { AttemptReflection } from "./reflection";
 
 const STORAGE_KEY = "ekguide.progress.v2";
 const LEGACY_KEY = "ekguide.progress.v1";
@@ -21,6 +22,7 @@ export interface AttemptRecord {
   correct: boolean;
   mode: "free" | "mcq";
   score: number;
+  reflection?: AttemptReflection;
 }
 
 export interface ProgressState {
@@ -122,6 +124,7 @@ export function recordAttempt(
   mode: "free" | "mcq",
   score: number,
   now = Date.now(),
+  reflection?: AttemptReflection | null,
 ): ProgressState {
   const previous = state.byItem[key] ?? { seen: 0, correct: 0 };
   const streak = correct ? state.streak + 1 : 0;
@@ -157,7 +160,7 @@ export function recordAttempt(
       [key]: { seen: previous.seen + 1, correct: previous.correct + (correct ? 1 : 0) },
     },
     review: review.sort((a, b) => a.dueAt - b.dueAt),
-    history: [{ at: now, key, correct, mode, score }, ...state.history].slice(0, 40),
+    history: [{ at: now, key, correct, mode, score, ...(reflection ? { reflection } : {}) }, ...state.history].slice(0, 40),
   };
 }
 
