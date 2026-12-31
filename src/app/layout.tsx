@@ -15,7 +15,7 @@ const serif = Source_Serif_4({
 export const metadata: Metadata = {
   title: "EKGuide",
   description:
-    "Practice identifying synthetic EKG rhythms with immediate feedback. For education only, not for clinical diagnosis.",
+    "Practice identifying synthetic EKG rhythms and EEG patterns with immediate feedback. For education only, not for clinical diagnosis.",
 };
 
 export default function RootLayout({
